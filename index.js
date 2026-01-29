@@ -76,6 +76,60 @@ function normalizeKernel(kernel) {
   return kernel.map(value => value / sum);
 }
 
+// Function to rotate a kernel by a given angle (in radians)
+function rotateKernel(kernel, angle) {
+  const size = Math.sqrt(kernel.length);
+  const center = (size - 1) / 2;
+  
+  // Create output kernel
+  const rotated = new Array(kernel.length).fill(0);
+  
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  
+  // For each position in the output kernel
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      // Translate to center
+      const dx = x - center;
+      const dy = y - center;
+      
+      // Rotate backwards (to sample from source)
+      const srcX = dx * cos + dy * sin + center;
+      const srcY = -dx * sin + dy * cos + center;
+      
+      // Bilinear interpolation
+      const x0 = Math.floor(srcX);
+      const x1 = Math.ceil(srcX);
+      const y0 = Math.floor(srcY);
+      const y1 = Math.ceil(srcY);
+      
+      const fx = srcX - x0;
+      const fy = srcY - y0;
+      
+      let value = 0;
+      
+      // Sample with bounds checking
+      if (x0 >= 0 && x0 < size && y0 >= 0 && y0 < size) {
+        value += kernel[y0 * size + x0] * (1 - fx) * (1 - fy);
+      }
+      if (x1 >= 0 && x1 < size && y0 >= 0 && y0 < size) {
+        value += kernel[y0 * size + x1] * fx * (1 - fy);
+      }
+      if (x0 >= 0 && x0 < size && y1 >= 0 && y1 < size) {
+        value += kernel[y1 * size + x0] * (1 - fx) * fy;
+      }
+      if (x1 >= 0 && x1 < size && y1 >= 0 && y1 < size) {
+        value += kernel[y1 * size + x1] * fx * fy;
+      }
+      
+      rotated[y * size + x] = value;
+    }
+  }
+  
+  return rotated;
+}
+
 // Normalize all filters except those that should sum to 0 (edge detection, emboss)
 const normalizedFilters = {};
 const noNormalizeList = ["Edge Detection", "Emboss"];
@@ -92,6 +146,7 @@ for (const filterName in filters) {
 Object.assign(filters, normalizedFilters);
 
 let currentSelection = "Identity";
+let baseKernel = filters[currentSelection]; // Store the unrotated kernel
 
 // Function to visualize the kernel as a grayscale image
 function visualizeKernel(kernel, filterName) {
@@ -160,16 +215,16 @@ for (const filter in filters) {
 // calling the filterImage function on change
 select.onchange = function () {
   currentSelection = this.options[this.selectedIndex].value;
-  filterImage(canvas, originalImage, filters[currentSelection]);
-  visualizeKernel(filters[currentSelection], currentSelection);
+  baseKernel = filters[currentSelection]; // Update base kernel
+  const kernel = rotateKernel(baseKernel, rotationAngle);
+  filterImage(canvas, originalImage, kernel);
+  visualizeKernel(kernel, currentSelection);
 };
 
 // Store WebGL context and program for animation
 let glContext = null;
 let currentProgram = null;
 let currentTexture = null;
-let currentKernel = null;
-let currentKernelSize = 0;
 
 function filterImage(canvas, originalImage, kernel) {
   // show immediate feedback
@@ -196,16 +251,9 @@ function filterImage(canvas, originalImage, kernel) {
   const vertexShaderSource = `
     attribute vec2 position;
     varying vec2 v_coordinate;
-    uniform float u_rotation;
 
     void main() {
-      // Apply rotation
-      float s = sin(u_rotation);
-      float c = cos(u_rotation);
-      mat2 rotationMatrix = mat2(c, -s, s, c);
-      
-      vec2 rotatedPos = rotationMatrix * position;
-      gl_Position = vec4(rotatedPos, 0, 1);
+      gl_Position = vec4(position, 0, 1);
       v_coordinate = gl_Position.xy * 0.5 + 0.5;
     }
   `;
@@ -265,7 +313,6 @@ function filterImage(canvas, originalImage, kernel) {
   const kernelUniformLocation = gl.getUniformLocation(program, 'u_kernel');
   const kernelSizeLocation = gl.getUniformLocation(program, 'u_kernelSize');
   const imageSizeLocation = gl.getUniformLocation(program, "imageSize");
-  const rotationLocation = gl.getUniformLocation(program, "u_rotation");
 
   // Pad kernel to maxKernelSize x maxKernelSize layout
   const maxSize = 20;
@@ -278,9 +325,6 @@ function filterImage(canvas, originalImage, kernel) {
       paddedKernel[i * maxSize + j] = kernel[i * kernelSize + j];
     }
   }
-
-  currentKernel = paddedKernel; // Store for animation
-  currentKernelSize = kernelSize; // Store for animation
 
   // binding the position buffer to positionBuffer
   const positionBuffer = gl.createBuffer();
@@ -310,7 +354,6 @@ function filterImage(canvas, originalImage, kernel) {
   gl.uniform1fv(kernelUniformLocation, paddedKernel);
   gl.uniform1i(kernelSizeLocation, kernelSize);
   gl.uniform2f(imageSizeLocation, canvas.width, canvas.height);
-  gl.uniform1f(rotationLocation, rotationAngle);
 
   // loading the original image as a texture
   const texture = gl.createTexture();
@@ -368,17 +411,34 @@ function animate() {
     angleDisplay.textContent = `${degrees}°`;
   }
 
-  // Re-render with new rotation
+  // Rotate the kernel
+  const rotatedKernel = rotateKernel(baseKernel, rotationAngle);
+  const kernelSize = Math.sqrt(rotatedKernel.length);
+  
+  // Pad kernel to maxKernelSize x maxKernelSize layout
+  const maxSize = 20;
+  const paddedKernel = new Float32Array(maxSize * maxSize);
+  
+  for (let i = 0; i < kernelSize; i++) {
+    for (let j = 0; j < kernelSize; j++) {
+      paddedKernel[i * maxSize + j] = rotatedKernel[i * kernelSize + j];
+    }
+  }
+
+  // Re-render with rotated kernel
   const gl = glContext;
   gl.useProgram(currentProgram);
   
-  // Update rotation uniform
-  const rotationLocation = gl.getUniformLocation(currentProgram, "u_rotation");
-  gl.uniform1f(rotationLocation, rotationAngle);
+  // Update kernel uniform
+  const kernelUniformLocation = gl.getUniformLocation(currentProgram, 'u_kernel');
+  gl.uniform1fv(kernelUniformLocation, paddedKernel);
   
   // Clear and redraw
   gl.clear(gl.COLOR_BUFFER_BIT);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
+  
+  // Update kernel visualization
+  visualizeKernel(rotatedKernel, currentSelection);
 
   // Continue animation
   animationFrameId = requestAnimationFrame(animate);
@@ -406,15 +466,10 @@ document.getElementById('reset-rotation').addEventListener('click', function() {
     angleDisplay.textContent = '0°';
   }
   
-  // Redraw with reset rotation
-  if (glContext && currentProgram) {
-    const gl = glContext;
-    gl.useProgram(currentProgram);
-    const rotationLocation = gl.getUniformLocation(currentProgram, "u_rotation");
-    gl.uniform1f(rotationLocation, rotationAngle);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
-  }
+  // Apply unrotated kernel
+  const kernel = rotateKernel(baseKernel, 0);
+  filterImage(canvas, originalImage, kernel);
+  visualizeKernel(kernel, currentSelection);
 });
 
 document.getElementById('rotation-speed').addEventListener('input', function() {
@@ -520,8 +575,10 @@ kernelUpload.addEventListener('change', function(e) {
     // Select and apply the new filter
     select.value = customFilterName;
     currentSelection = customFilterName;
-    filterImage(canvas, originalImage, filters[currentSelection]);
-    visualizeKernel(filters[currentSelection], currentSelection);
+    baseKernel = normalizedKernel; // Update base kernel
+    const rotatedKernel = rotateKernel(baseKernel, rotationAngle);
+    filterImage(canvas, originalImage, rotatedKernel);
+    visualizeKernel(rotatedKernel, currentSelection);
     
     uploadStatus.textContent = `✓ Loaded ${targetSize}×${targetSize} kernel from ${file.name}`;
     uploadStatus.style.color = 'green';
@@ -536,6 +593,7 @@ kernelUpload.addEventListener('change', function(e) {
 });
 
 // initializing the filtered image
-filterImage(canvas, originalImage, filters[currentSelection]);
+const initialKernel = rotateKernel(baseKernel, rotationAngle);
+filterImage(canvas, originalImage, initialKernel);
 // initializing the kernel visualization
-visualizeKernel(filters[currentSelection], currentSelection);
+visualizeKernel(initialKernel, currentSelection);
