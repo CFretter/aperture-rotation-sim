@@ -5,7 +5,7 @@ const canvas = document.querySelector("canvas");
 // Animation state
 let isAnimating = false;
 let rotationAngle = 0;
-let rotationSpeed = 0.01; // radians per frame
+let rotationSpeed = 0.05; // radians per frame
 let animationFrameId = null;
 
 // small helper to report render time to the page
@@ -20,9 +20,6 @@ function reportRenderTime(ms) {
 }
 
 const filters = {
-  Identity: [0, 0, 0, 
-             0, 1, 0, 
-             0, 0, 0],
   "Box Blur": [0.111, 0.111, 0.111, 0.111, 0.111, 0.111, 0.111, 0.111, 0.111],
   "Gaussian Blur": [
     0.0625,
@@ -62,6 +59,31 @@ const filters = {
   Emboss: [-2, -1, 0, -1, 1, 1, 0, 1, 2]
 };
 
+// Function to scale up a kernel by repeating each element
+function scaleKernel(kernel, factor) {
+  const size = Math.sqrt(kernel.length);
+  const newSize = size * factor;
+  const scaled = new Array(newSize * newSize).fill(0);
+  
+  for (let i = 0; i < size; i++) {
+    for (let j = 0; j < size; j++) {
+      const value = kernel[i * size + j];
+      // Repeat each element factor x factor times
+      for (let di = 0; di < factor; di++) {
+        for (let dj = 0; dj < factor; dj++) {
+          const newI = i * factor + di;
+          const newJ = j * factor + dj;
+          scaled[newI * newSize + newJ] = value;
+        }
+      }
+    }
+  }
+  
+  return scaled;
+}
+
+// Scale up cross5 by factor of 4
+filters["cross20"] = scaleKernel(filters["cross5"], 4);
 // Function to normalize a kernel so it sums to 1.0
 function normalizeKernel(kernel) {
   const sum = kernel.reduce((a, b) => a + b, 0);
@@ -561,7 +583,7 @@ kernelUpload.addEventListener('change', function(e) {
     
     // Normalize the kernel
     const normalizedKernel = normalizeKernel(kernel);
-    
+    console.log(normalizedKernel);
     // Add to filters
     const customFilterName = `Custom: ${file.name.substring(0, 20)}`;
     filters[customFilterName] = normalizedKernel;
@@ -593,7 +615,17 @@ kernelUpload.addEventListener('change', function(e) {
 });
 
 // initializing the filtered image
+currentSelection = "cross20";
+baseKernel = filters[currentSelection];
+select.value = "cross20";
+
 const initialKernel = rotateKernel(baseKernel, rotationAngle);
 filterImage(canvas, originalImage, initialKernel);
 // initializing the kernel visualization
 visualizeKernel(initialKernel, currentSelection);
+
+// Start animation automatically
+isAnimating = true;
+document.getElementById('start-rotation').textContent = 'Stop Rotation';
+animate();
+
