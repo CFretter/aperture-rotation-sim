@@ -20,6 +20,11 @@ function reportRenderTime(ms) {
 }
 
 const filters = {
+  "Identity": [
+    0, 0, 0,
+    0, 1, 0,
+    0, 0, 0
+  ],
   "Box Blur": [0.111, 0.111, 0.111, 0.111, 0.111, 0.111, 0.111, 0.111, 0.111],
   "Gaussian Blur": [
     0.0625,
@@ -59,6 +64,9 @@ const filters = {
   Emboss: [-2, -1, 0, -1, 1, 1, 0, 1, 2]
 };
 
+// RGB kernels store {r: [...], g: [...], b: [...]}
+const rgbFilters = {};
+
 // Function to scale up a kernel by repeating each element
 function scaleKernel(kernel, factor) {
   const size = Math.sqrt(kernel.length);
@@ -84,6 +92,7 @@ function scaleKernel(kernel, factor) {
 
 // Scale up cross5 by factor of 4
 filters["cross20"] = scaleKernel(filters["cross5"], 4);
+
 // Function to normalize a kernel so it sums to 1.0
 function normalizeKernel(kernel) {
   const sum = kernel.reduce((a, b) => a + b, 0);
@@ -152,6 +161,15 @@ function rotateKernel(kernel, angle) {
   return rotated;
 }
 
+// Rotate RGB kernel
+function rotateRGBKernel(rgbKernel, angle) {
+  return {
+    r: rotateKernel(rgbKernel.r, angle),
+    g: rotateKernel(rgbKernel.g, angle),
+    b: rotateKernel(rgbKernel.b, angle)
+  };
+}
+
 // Normalize all filters except those that should sum to 0 (edge detection, emboss)
 const normalizedFilters = {};
 const noNormalizeList = ["Edge Detection", "Emboss"];
@@ -167,12 +185,10 @@ for (const filterName in filters) {
 // Replace filters with normalized versions
 Object.assign(filters, normalizedFilters);
 
-let currentSelection = "Identity";
-let baseKernel = filters[currentSelection]; // Store the unrotated kernel
-
-// Function to visualize the kernel as a grayscale image
-function visualizeKernel(kernel, filterName) {
-  const kernelSize = Math.sqrt(kernel.length);
+// Function to visualize the kernel as a grayscale or RGB image
+function visualizeKernel(kernel, filterName, rgbKernel = null) {
+  const isRGB = rgbKernel !== null;
+  const kernelSize = isRGB ? Math.sqrt(rgbKernel.r.length) : Math.sqrt(kernel.length);
   const kernelCanvas = document.getElementById('kernel-canvas');
   const ctx = kernelCanvas.getContext('2d');
   
@@ -186,42 +202,84 @@ function visualizeKernel(kernel, filterName) {
   kernelCanvas.width = kernelSize * pixelSize;
   kernelCanvas.height = kernelSize * pixelSize;
   
-  // Find min and max values for normalization
-  const minVal = Math.min(...kernel);
-  const maxVal = Math.max(...kernel);
-  const range = maxVal - minVal;
-  
-  // Calculate sum
-  const sum = kernel.reduce((a, b) => a + b, 0);
-  
-  // Draw each pixel
-  for (let i = 0; i < kernelSize; i++) {
-    for (let j = 0; j < kernelSize; j++) {
-      const value = kernel[i * kernelSize + j];
-      
-      // Normalize to 0-255 range
-      let gray;
-      if (range > 0) {
-        gray = Math.floor(((value - minVal) / range) * 255);
-      } else {
-        gray = 128; // If all values are the same
+  if (isRGB) {
+    // RGB visualization
+    const rMin = Math.min(...rgbKernel.r);
+    const rMax = Math.max(...rgbKernel.r);
+    const gMin = Math.min(...rgbKernel.g);
+    const gMax = Math.max(...rgbKernel.g);
+    const bMin = Math.min(...rgbKernel.b);
+    const bMax = Math.max(...rgbKernel.b);
+    
+    // Find global min/max across all channels for consistent scaling
+    const globalMin = Math.min(rMin, gMin, bMin);
+    const globalMax = Math.max(rMax, gMax, bMax);
+    const globalRange = globalMax - globalMin || 1;
+    
+    const rSum = rgbKernel.r.reduce((a, b) => a + b, 0);
+    const gSum = rgbKernel.g.reduce((a, b) => a + b, 0);
+    const bSum = rgbKernel.b.reduce((a, b) => a + b, 0);
+    
+    // Draw each pixel with RGB values using global scaling
+    for (let i = 0; i < kernelSize; i++) {
+      for (let j = 0; j < kernelSize; j++) {
+        const idx = i * kernelSize + j;
+        
+        // Scale all channels with the same range to preserve color relationships
+        const r = Math.floor(((rgbKernel.r[idx] - globalMin) / globalRange) * 255);
+        const g = Math.floor(((rgbKernel.g[idx] - globalMin) / globalRange) * 255);
+        const b = Math.floor(((rgbKernel.b[idx] - globalMin) / globalRange) * 255);
+        
+        ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+        ctx.fillRect(j * pixelSize, i * pixelSize, pixelSize, pixelSize);
       }
-      
-      ctx.fillStyle = `rgb(${gray}, ${gray}, ${gray})`;
-      ctx.fillRect(j * pixelSize, i * pixelSize, pixelSize, pixelSize);
     }
+    
+    // Update info
+    kernelSizeSpan.textContent = `${kernelSize}×${kernelSize} (RGB)`;
+    kernelSumSpan.textContent = `R:${rSum.toFixed(3)} G:${gSum.toFixed(3)} B:${bSum.toFixed(3)}`;
+    kernelMinSpan.textContent = `R:${rMin.toFixed(3)} G:${gMin.toFixed(3)} B:${bMin.toFixed(3)}`;
+    kernelMaxSpan.textContent = `R:${rMax.toFixed(3)} G:${gMax.toFixed(3)} B:${bMax.toFixed(3)}`;
+  } else {
+    // Grayscale visualization (original code)
+    const minVal = Math.min(...kernel);
+    const maxVal = Math.max(...kernel);
+    const range = maxVal - minVal;
+    const sum = kernel.reduce((a, b) => a + b, 0);
+    
+    for (let i = 0; i < kernelSize; i++) {
+      for (let j = 0; j < kernelSize; j++) {
+        const value = kernel[i * kernelSize + j];
+        
+        let gray;
+        if (range > 0) {
+          gray = Math.floor(((value - minVal) / range) * 255);
+        } else {
+          gray = 128;
+        }
+        
+        ctx.fillStyle = `rgb(${gray}, ${gray}, ${gray})`;
+        ctx.fillRect(j * pixelSize, i * pixelSize, pixelSize, pixelSize);
+      }
+    }
+    
+    kernelSizeSpan.textContent = `${kernelSize}×${kernelSize}`;
+    kernelSumSpan.textContent = sum.toFixed(4);
+    kernelMinSpan.textContent = minVal.toFixed(3);
+    kernelMaxSpan.textContent = maxVal.toFixed(3);
   }
-  
-  // Update info
-  kernelSizeSpan.textContent = `${kernelSize}×${kernelSize}`;
-  kernelSumSpan.textContent = sum.toFixed(4);
-  kernelMinSpan.textContent = minVal.toFixed(3);
-  kernelMaxSpan.textContent = maxVal.toFixed(3);
 }
 
 
 // initializing the filter select HTML element
 const select = document.querySelector("#filters");
+
+// Initialize variables here after filters are set up
+let currentSelection = "cross20";
+let baseKernel = null;
+let baseRGBKernel = null;
+let isRGBMode = false;
+
 for (const filter in filters) {
   var option = document.createElement("option");
   option.value = filter;
@@ -234,13 +292,33 @@ for (const filter in filters) {
   select.appendChild(option);
 }
 
+// Add RGB filters to select
+for (const filter in rgbFilters) {
+  var option = document.createElement("option");
+  option.value = filter;
+  option.appendChild(document.createTextNode(filter + " [RGB]"));
+  select.appendChild(option);
+}
+
 // calling the filterImage function on change
 select.onchange = function () {
   currentSelection = this.options[this.selectedIndex].value;
-  baseKernel = filters[currentSelection]; // Update base kernel
-  const kernel = rotateKernel(baseKernel, rotationAngle);
-  filterImage(canvas, originalImage, kernel);
-  visualizeKernel(kernel, currentSelection);
+  
+  if (rgbFilters[currentSelection]) {
+    // RGB filter
+    isRGBMode = true;
+    baseRGBKernel = rgbFilters[currentSelection];
+    const rotatedRGB = rotateRGBKernel(baseRGBKernel, rotationAngle);
+    filterImageRGB(canvas, originalImage, rotatedRGB);
+    visualizeKernel(null, currentSelection, rotatedRGB);
+  } else {
+    // Grayscale filter
+    isRGBMode = false;
+    baseKernel = filters[currentSelection];
+    const kernel = rotateKernel(baseKernel, rotationAngle);
+    filterImage(canvas, originalImage, kernel);
+    visualizeKernel(kernel, currentSelection);
+  }
 };
 
 // Store WebGL context and program for animation
@@ -253,123 +331,118 @@ function filterImage(canvas, originalImage, kernel) {
   const renderEl = document.getElementById('render-time');
   if (renderEl) renderEl.textContent = 'Rendering...';
 
-  // Set canvas size to match the image
-  canvas.width = originalImage.width;
-  canvas.height = originalImage.height;
+  // Set canvas size to match the image's actual pixel dimensions
+  canvas.width = originalImage.naturalWidth;
+  canvas.height = originalImage.naturalHeight;
 
   // assuming the kernel is a square matrix
   const kernelSize = Math.sqrt(kernel.length);
-
   const gl = canvas.getContext("webgl");
-  glContext = gl; // Store for animation
 
-  // Set viewport to match canvas
+  if (!gl) {
+    console.error('Unable to get WebGL context');
+    reportRenderTime(null);
+    return;
+  }
+
   gl.viewport(0, 0, canvas.width, canvas.height);
 
-  // clearing the canvas
-  gl.clearColor(1, 1, 1, 1);
-  gl.clear(gl.COLOR_BUFFER_BIT);
+  // Store context for animation
+  glContext = gl;
 
   const vertexShaderSource = `
-    attribute vec2 position;
-    varying vec2 v_coordinate;
-
+    attribute vec2 a_position;
+    varying vec2 v_texCoord;
+    
     void main() {
-      gl_Position = vec4(position, 0, 1);
-      v_coordinate = gl_Position.xy * 0.5 + 0.5;
+      gl_Position = vec4(a_position, 0.0, 1.0);
+      v_texCoord = (a_position + 1.0) / 2.0;
+      v_texCoord.y = 1.0 - v_texCoord.y;
     }
   `;
 
-  const createFragmentShader = (maxKernelSize = 20) => `
+  const fragmentShaderSource = `
     precision mediump float;
     
-    varying vec2 v_coordinate;
-    uniform vec2 imageSize;
-    uniform sampler2D u_texture;
-    uniform float u_kernel[${maxKernelSize * maxKernelSize}];
+    uniform sampler2D u_image;
+    uniform float u_kernel[400];  // max 20x20 kernel
     uniform int u_kernelSize;
+    uniform vec2 u_imageSize;
+    
+    varying vec2 v_texCoord;
     
     void main() {
-      vec2 position = vec2(v_coordinate.x, 1.0 - v_coordinate.y);
-      vec2 onePixel = vec2(1, 1) / imageSize;
-      vec4 color = vec4(0);
+      vec2 onePixel = vec2(1.0) / u_imageSize;
+      vec4 colorSum = vec4(0.0);
       
-      int halfKernel = u_kernelSize / 2;
+      int halfSize = u_kernelSize / 2;
       
-      for(int i = 0; i < ${maxKernelSize}; i++) {
-        if(i >= u_kernelSize) break;
-        
-        for(int j = 0; j < ${maxKernelSize}; j++) {
-          if(j >= u_kernelSize) break;
+      for (int i = 0; i < 20; i++) {
+        if (i >= u_kernelSize) break;
+        for (int j = 0; j < 20; j++) {
+          if (j >= u_kernelSize) break;
           
-          vec2 offset = vec2(float(i) - float(halfKernel), float(j) - float(halfKernel));
-          vec2 samplePosition = position + offset * onePixel;
-          vec4 sampleColor = texture2D(u_texture, samplePosition);
+          vec2 offset = vec2(float(j - halfSize), float(i - halfSize)) * onePixel;
+          vec4 neighbor = texture2D(u_image, v_texCoord + offset);
           
-          // Use the expression directly in the array index
-          sampleColor *= u_kernel[i * ${maxKernelSize} + j];
-          color += sampleColor;
+          float weight = u_kernel[i * 20 + j];
+          colorSum += neighbor * weight;
         }
       }
       
-      color.a = 1.0;
-      gl_FragColor = color;
+      gl_FragColor = colorSum;
     }
   `;
 
-  // When setting up your program
-  const fragmentShaderSource = createFragmentShader(20); // Max 20x20
-
   const vertexShader = compileShader(gl, gl.VERTEX_SHADER, vertexShaderSource);
-  const fragmentShader = compileShader(
-    gl,
-    gl.FRAGMENT_SHADER,
-    fragmentShaderSource
-  );
+  const fragmentShader = compileShader(gl, gl.FRAGMENT_SHADER, fragmentShaderSource);
 
-  // initializing the program
   const program = createProgram(gl, vertexShader, fragmentShader);
-  currentProgram = program; // Store for animation
+  
+  if (!program) {
+    console.error('Failed to create WebGL program');
+    reportRenderTime(null);
+    return;
+  }
+  
+  // Store program for animation
+  currentProgram = program;
 
-  const positionAttributeLocation = gl.getAttribLocation(program, "position");
-  const kernelUniformLocation = gl.getUniformLocation(program, 'u_kernel');
-  const kernelSizeLocation = gl.getUniformLocation(program, 'u_kernelSize');
-  const imageSizeLocation = gl.getUniformLocation(program, "imageSize");
+  gl.useProgram(program);
 
-  // Pad kernel to maxKernelSize x maxKernelSize layout
+  // Pad kernel to 20x20 for uniform array
   const maxSize = 20;
   const paddedKernel = new Float32Array(maxSize * maxSize);
   
-  // Copy kernel values into the padded array with proper 2D layout
   for (let i = 0; i < kernelSize; i++) {
     for (let j = 0; j < kernelSize; j++) {
-      // Map from source kernel to padded kernel with maxSize stride
       paddedKernel[i * maxSize + j] = kernel[i * kernelSize + j];
     }
   }
 
-  // binding the position buffer to positionBuffer
+  // Get attribute and uniform locations
+  const positionAttributeLocation = gl.getAttribLocation(program, 'a_position');
+  const kernelUniformLocation = gl.getUniformLocation(program, 'u_kernel');
+  const kernelSizeLocation = gl.getUniformLocation(program, 'u_kernelSize');
+  const imageSizeLocation = gl.getUniformLocation(program, 'u_imageSize');
+
+  // Create position buffer (full screen quad)
   const positionBuffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([
+      -1, -1,
+       1, -1,
+      -1,  1,
+      -1,  1,
+       1, -1,
+       1,  1,
+    ]),
+    gl.STATIC_DRAW
+  );
 
-  // Define the vertices for two triangles covering the canvas
-  const positions = new Float32Array([
-    -1, -1,  // bottom left
-    1, -1,  // bottom right
-    -1, 1,  // top left
-    -1, 1,  // top left
-    1, -1,  // bottom right
-    1, 1   // top right
-  ]);
-  gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
-
-  // using the program defined above
-  gl.useProgram(program);
-
-  // enabling the position attribute
   gl.enableVertexAttribArray(positionAttributeLocation);
-
-  // telling positionAttributeLocation how to retrieve data out of positionBuffer
   gl.vertexAttribPointer(positionAttributeLocation, 2, gl.FLOAT, false, 0, 0);
 
   // Set uniforms
@@ -377,44 +450,211 @@ function filterImage(canvas, originalImage, kernel) {
   gl.uniform1i(kernelSizeLocation, kernelSize);
   gl.uniform2f(imageSizeLocation, canvas.width, canvas.height);
 
-  // loading the original image as a texture
-  const texture = gl.createTexture();
-  texture.image = new Image();
-  // setting the anonymous mode
-  // Learn more about it here:
-  // https://developer.mozilla.org/en-US/docs/Web/API/HTMLImageElement/crossOrigin
-  texture.image.crossOrigin = "";
-  texture.image.src = originalImage.src;
-
+  // Upload originalImage directly — it's already loaded and CORS-enabled
   const startTime = performance.now();
 
-  texture.image.onload = function () {
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    // setting the parameters to be able to render any image,
-    // regardless of its size
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  const texture = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
 
-    // loading the original image as a texture
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      texture.image
-    );
-    
-    currentTexture = texture; // Store for animation
-    
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    originalImage
+  );
 
-    // Report timing after draw call
-    const duration = performance.now() - startTime;
-    reportRenderTime(duration);
-  };
+  currentTexture = texture;
+
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+  reportRenderTime(performance.now() - startTime);
+}
+
+// New function for RGB kernel filtering
+function filterImageRGB(canvas, originalImage, rgbKernel) {
+  const renderEl = document.getElementById('render-time');
+  if (renderEl) renderEl.textContent = 'Rendering...';
+
+  canvas.width = originalImage.naturalWidth;
+  canvas.height = originalImage.naturalHeight;
+
+  const kernelSize = Math.sqrt(rgbKernel.r.length);
+  const gl = canvas.getContext("webgl");
+
+  if (!gl) {
+    console.error('Unable to get WebGL context');
+    reportRenderTime(null);
+    return;
+  }
+
+  gl.viewport(0, 0, canvas.width, canvas.height);
+
+  glContext = gl;
+
+  const vertexShaderSource = `
+    attribute vec2 a_position;
+    varying vec2 v_texCoord;
+    
+    void main() {
+      gl_Position = vec4(a_position, 0.0, 1.0);
+      v_texCoord = (a_position + 1.0) / 2.0;
+      v_texCoord.y = 1.0 - v_texCoord.y;
+    }
+  `;
+
+  const fragmentShaderSource = `
+    precision mediump float;
+    
+    uniform sampler2D u_image;
+    uniform sampler2D u_kernelTexture;  // RGB kernel stored as texture
+    uniform int u_kernelSize;
+    uniform vec2 u_imageSize;
+    uniform float u_kernelScale;  // Scale factor to denormalize kernel values
+    
+    varying vec2 v_texCoord;
+    
+    void main() {
+      vec2 onePixel = vec2(1.0) / u_imageSize;
+      vec3 colorSum = vec3(0.0);
+      
+      int halfSize = u_kernelSize / 2;
+      float kernelSizeFloat = float(u_kernelSize);
+      
+      for (int i = 0; i < 20; i++) {
+        if (i >= u_kernelSize) break;
+        for (int j = 0; j < 20; j++) {
+          if (j >= u_kernelSize) break;
+          
+          vec2 offset = vec2(float(j - halfSize), float(i - halfSize)) * onePixel;
+          vec4 neighbor = texture2D(u_image, v_texCoord + offset);
+          
+          // Read kernel weights from texture
+          vec2 kernelCoord = (vec2(float(j), float(i)) + 0.5) / kernelSizeFloat;
+          vec3 weightsNormalized = texture2D(u_kernelTexture, kernelCoord).rgb;
+          
+          // Decode: texture stores (value / maxAbsValue * 0.5 + 0.5)
+          // So: value = (texValue - 0.5) * 2.0 * maxAbsValue
+          vec3 weights = (weightsNormalized - 0.5) * 2.0 * u_kernelScale;
+          
+          colorSum.r += neighbor.r * weights.r;
+          colorSum.g += neighbor.g * weights.g;
+          colorSum.b += neighbor.b * weights.b;
+        }
+      }
+      
+      gl_FragColor = vec4(colorSum, 1.0);
+    }
+  `;
+
+  const vertexShader = compileShader(gl, gl.VERTEX_SHADER, vertexShaderSource);
+  const fragmentShader = compileShader(gl, gl.FRAGMENT_SHADER, fragmentShaderSource);
+
+  const program = createProgram(gl, vertexShader, fragmentShader);
+  
+  if (!program) {
+    console.error('Failed to create WebGL program for RGB filter');
+    reportRenderTime(null);
+    return;
+  }
+  
+  currentProgram = program;
+
+  gl.useProgram(program);
+
+  // Create kernel texture instead of using uniform arrays
+  // Store RGB kernel as RGB channels in a texture
+  const kernelTexture = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE1); // Use texture unit 1 for kernel
+  gl.bindTexture(gl.TEXTURE_2D, kernelTexture);
+  
+  // Find the maximum absolute value across all channels to scale properly
+  const maxR = Math.max(...rgbKernel.r.map(Math.abs));
+  const maxG = Math.max(...rgbKernel.g.map(Math.abs));
+  const maxB = Math.max(...rgbKernel.b.map(Math.abs));
+  const maxAbsValue = Math.max(maxR, maxG, maxB, 1e-6);
+  
+  // Prepare kernel data as RGBA (R, G, B channels for weights, A unused)
+  const kernelTextureData = new Uint8Array(kernelSize * kernelSize * 4);
+  for (let i = 0; i < kernelSize; i++) {
+    for (let j = 0; j < kernelSize; j++) {
+      const idx = (i * kernelSize + j) * 4;
+      const srcIdx = i * kernelSize + j;
+      // Normalize to 0-1 range, then to 0-255
+      kernelTextureData[idx + 0] = Math.floor(((rgbKernel.r[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
+      kernelTextureData[idx + 1] = Math.floor(((rgbKernel.g[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
+      kernelTextureData[idx + 2] = Math.floor(((rgbKernel.b[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
+      kernelTextureData[idx + 3] = 255; // Alpha unused
+    }
+  }
+  
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, kernelSize, kernelSize, 0, gl.RGBA, gl.UNSIGNED_BYTE, kernelTextureData);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+  // Get locations
+  const positionAttributeLocation = gl.getAttribLocation(program, 'a_position');
+  const kernelTextureLocation = gl.getUniformLocation(program, 'u_kernelTexture');
+  const kernelSizeLocation = gl.getUniformLocation(program, 'u_kernelSize');
+  const imageSizeLocation = gl.getUniformLocation(program, 'u_imageSize');
+  const kernelScaleLocation = gl.getUniformLocation(program, 'u_kernelScale');
+
+  // Create position buffer
+  const positionBuffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([
+      -1, -1,
+       1, -1,
+      -1,  1,
+      -1,  1,
+       1, -1,
+       1,  1,
+    ]),
+    gl.STATIC_DRAW
+  );
+
+  gl.enableVertexAttribArray(positionAttributeLocation);
+  gl.vertexAttribPointer(positionAttributeLocation, 2, gl.FLOAT, false, 0, 0);
+
+  // Set uniforms
+  gl.uniform1i(kernelTextureLocation, 1); // Texture unit 1
+  gl.uniform1i(kernelSizeLocation, kernelSize);
+  gl.uniform2f(imageSizeLocation, canvas.width, canvas.height);
+  gl.uniform1f(kernelScaleLocation, maxAbsValue);
+
+  // Upload originalImage directly on unit 0 — already loaded and CORS-enabled
+  const startTime = performance.now();
+
+  const texture = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    originalImage
+  );
+
+  currentTexture = texture;
+
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+  reportRenderTime(performance.now() - startTime);
 }
 
 // Animation loop
@@ -433,34 +673,73 @@ function animate() {
     angleDisplay.textContent = `${degrees}°`;
   }
 
-  // Rotate the kernel
-  const rotatedKernel = rotateKernel(baseKernel, rotationAngle);
-  const kernelSize = Math.sqrt(rotatedKernel.length);
-  
-  // Pad kernel to maxKernelSize x maxKernelSize layout
-  const maxSize = 20;
-  const paddedKernel = new Float32Array(maxSize * maxSize);
-  
-  for (let i = 0; i < kernelSize; i++) {
-    for (let j = 0; j < kernelSize; j++) {
-      paddedKernel[i * maxSize + j] = rotatedKernel[i * kernelSize + j];
+  const startTime = performance.now();
+
+  if (isRGBMode && baseRGBKernel) {
+    // RGB mode animation
+    const rotatedRGB = rotateRGBKernel(baseRGBKernel, rotationAngle);
+    const kernelSize = Math.sqrt(rotatedRGB.r.length);
+    
+    // Find max for scaling
+    const maxR = Math.max(...rotatedRGB.r.map(Math.abs));
+    const maxG = Math.max(...rotatedRGB.g.map(Math.abs));
+    const maxB = Math.max(...rotatedRGB.b.map(Math.abs));
+    const maxAbsValue = Math.max(maxR, maxG, maxB, 1e-6);
+    
+    // Create kernel texture data
+    const kernelTextureData = new Uint8Array(kernelSize * kernelSize * 4);
+    for (let i = 0; i < kernelSize; i++) {
+      for (let j = 0; j < kernelSize; j++) {
+        const idx = (i * kernelSize + j) * 4;
+        const srcIdx = i * kernelSize + j;
+        kernelTextureData[idx + 0] = Math.floor(((rotatedRGB.r[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
+        kernelTextureData[idx + 1] = Math.floor(((rotatedRGB.g[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
+        kernelTextureData[idx + 2] = Math.floor(((rotatedRGB.b[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
+        kernelTextureData[idx + 3] = 255;
+      }
     }
+
+    const gl = glContext;
+    gl.useProgram(currentProgram);
+    
+    // Update kernel texture and scale
+    gl.activeTexture(gl.TEXTURE1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, kernelSize, kernelSize, 0, gl.RGBA, gl.UNSIGNED_BYTE, kernelTextureData);
+    
+    const kernelScaleLocation = gl.getUniformLocation(currentProgram, 'u_kernelScale');
+    gl.uniform1f(kernelScaleLocation, maxAbsValue);
+    
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    
+    visualizeKernel(null, currentSelection, rotatedRGB);
+  } else {
+    // Grayscale mode animation
+    const rotatedKernel = rotateKernel(baseKernel, rotationAngle);
+    const kernelSize = Math.sqrt(rotatedKernel.length);
+    
+    const maxSize = 20;
+    const paddedKernel = new Float32Array(maxSize * maxSize);
+    
+    for (let i = 0; i < kernelSize; i++) {
+      for (let j = 0; j < kernelSize; j++) {
+        paddedKernel[i * maxSize + j] = rotatedKernel[i * kernelSize + j];
+      }
+    }
+
+    const gl = glContext;
+    gl.useProgram(currentProgram);
+    
+    const kernelUniformLocation = gl.getUniformLocation(currentProgram, 'u_kernel');
+    gl.uniform1fv(kernelUniformLocation, paddedKernel);
+    
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    
+    visualizeKernel(rotatedKernel, currentSelection);
   }
 
-  // Re-render with rotated kernel
-  const gl = glContext;
-  gl.useProgram(currentProgram);
-  
-  // Update kernel uniform
-  const kernelUniformLocation = gl.getUniformLocation(currentProgram, 'u_kernel');
-  gl.uniform1fv(kernelUniformLocation, paddedKernel);
-  
-  // Clear and redraw
-  gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.drawArrays(gl.TRIANGLES, 0, 6);
-  
-  // Update kernel visualization
-  visualizeKernel(rotatedKernel, currentSelection);
+  reportRenderTime(performance.now() - startTime);
 
   // Continue animation
   animationFrameId = requestAnimationFrame(animate);
@@ -488,10 +767,15 @@ document.getElementById('reset-rotation').addEventListener('click', function() {
     angleDisplay.textContent = '0°';
   }
   
-  // Apply unrotated kernel
-  const kernel = rotateKernel(baseKernel, 0);
-  filterImage(canvas, originalImage, kernel);
-  visualizeKernel(kernel, currentSelection);
+  if (isRGBMode && baseRGBKernel) {
+    const rotatedRGB = rotateRGBKernel(baseRGBKernel, 0);
+    filterImageRGB(canvas, originalImage, rotatedRGB);
+    visualizeKernel(null, currentSelection, rotatedRGB);
+  } else {
+    const kernel = rotateKernel(baseKernel, 0);
+    filterImage(canvas, originalImage, kernel);
+    visualizeKernel(kernel, currentSelection);
+  }
 });
 
 document.getElementById('rotation-speed').addEventListener('input', function() {
@@ -506,18 +790,23 @@ function compileShader(gl, type, shaderSource) {
 
   const outcome = gl.getShaderParameter(shader, gl.COMPILE_STATUS);
   if (outcome === false) {
-    // logging the error message on failure
+    const shaderType = type === gl.VERTEX_SHADER ? 'VERTEX' : 'FRAGMENT';
+    console.error(`${shaderType} shader compilation failed:`);
     console.error(gl.getShaderInfoLog(shader));
-    console.error(shader);
-    console.error(gl.COMPILE_STATUS);
 
     gl.deleteShader(shader);
+    return null;
   }
 
   return shader;
 }
 
 function createProgram(gl, vertexShader, fragmentShader) {
+  if (!vertexShader || !fragmentShader) {
+    console.error('Cannot create program: shader compilation failed');
+    return null;
+  }
+
   const program = gl.createProgram();
   gl.attachShader(program, vertexShader);
   gl.attachShader(program, fragmentShader);
@@ -525,10 +814,11 @@ function createProgram(gl, vertexShader, fragmentShader) {
 
   const outcome = gl.getProgramParameter(program, gl.LINK_STATUS);
   if (outcome === false) {
-    // logging the error message on failure
+    console.error('Program linking failed:');
     console.error(gl.getProgramInfoLog(program));
 
     gl.deleteProgram(program);
+    return null;
   }
 
   return program;
@@ -543,9 +833,10 @@ kernelSizeSlider.addEventListener('input', function() {
   kernelSizeValue.textContent = `${size}×${size}`;
 });
 
-// Handle kernel image upload
+// Handle kernel image upload - NOW WITH RGB SUPPORT
 const kernelUpload = document.getElementById('kernel-upload');
 const uploadStatus = document.getElementById('upload-status');
+const rgbModeCheckbox = document.getElementById('rgb-mode-checkbox');
 
 kernelUpload.addEventListener('change', function(e) {
   const file = e.target.files[0];
@@ -556,6 +847,7 @@ kernelUpload.addEventListener('change', function(e) {
   const img = new Image();
   img.onload = function() {
     const targetSize = parseInt(kernelSizeSlider.value);
+    const useRGB = rgbModeCheckbox && rgbModeCheckbox.checked;
     
     // Create a canvas to read pixel data
     const tempCanvas = document.createElement('canvas');
@@ -570,40 +862,91 @@ kernelUpload.addEventListener('change', function(e) {
     const imageData = tempCtx.getImageData(0, 0, targetSize, targetSize);
     const pixels = imageData.data;
     
-    // Convert to grayscale kernel (average RGB values)
-    const kernel = [];
-    for (let i = 0; i < pixels.length; i += 4) {
-      const r = pixels[i];
-      const g = pixels[i + 1];
-      const b = pixels[i + 2];
-      const gray = (r + g + b) / 3;
-      // Normalize to 0-1 range
-      kernel.push(gray / 255);
-    }
-    
-    // Normalize the kernel
-    const normalizedKernel = normalizeKernel(kernel);
-    console.log(normalizedKernel);
-    // Add to filters
     const customFilterName = `Custom: ${file.name.substring(0, 20)}`;
-    filters[customFilterName] = normalizedKernel;
-    
-    // Add to select dropdown
-    const option = document.createElement("option");
-    option.value = customFilterName;
-    option.textContent = customFilterName;
-    select.appendChild(option);
-    
-    // Select and apply the new filter
-    select.value = customFilterName;
-    currentSelection = customFilterName;
-    baseKernel = normalizedKernel; // Update base kernel
-    const rotatedKernel = rotateKernel(baseKernel, rotationAngle);
-    filterImage(canvas, originalImage, rotatedKernel);
-    visualizeKernel(rotatedKernel, currentSelection);
-    
-    uploadStatus.textContent = `✓ Loaded ${targetSize}×${targetSize} kernel from ${file.name}`;
-    uploadStatus.style.color = 'green';
+
+    // Remove any existing option with same name to avoid duplicates on re-upload
+    Array.from(select.options).forEach(opt => {
+      if (opt.value === customFilterName) opt.remove();
+    });
+    delete filters[customFilterName];
+    delete rgbFilters[customFilterName];
+
+    if (useRGB) {
+      // Create RGB kernels
+      const kernelR = [];
+      const kernelG = [];
+      const kernelB = [];
+      
+      for (let i = 0; i < pixels.length; i += 4) {
+        kernelR.push(pixels[i] / 255);
+        kernelG.push(pixels[i + 1] / 255);
+        kernelB.push(pixels[i + 2] / 255);
+      }
+      
+      // Normalize each channel
+      const normalizedR = normalizeKernel(kernelR);
+      const normalizedG = normalizeKernel(kernelG);
+      const normalizedB = normalizeKernel(kernelB);
+      
+      const rgbKernel = {
+        r: normalizedR,
+        g: normalizedG,
+        b: normalizedB
+      };
+      
+      // Add to RGB filters
+      rgbFilters[customFilterName] = rgbKernel;
+      
+      // Add to select dropdown
+      const option = document.createElement("option");
+      option.value = customFilterName;
+      option.textContent = customFilterName + " [RGB]";
+      select.appendChild(option);
+      
+      // Select and apply
+      select.value = customFilterName;
+      currentSelection = customFilterName;
+      isRGBMode = true;
+      baseRGBKernel = rgbKernel;
+      const rotatedRGB = rotateRGBKernel(baseRGBKernel, rotationAngle);
+      filterImageRGB(canvas, originalImage, rotatedRGB);
+      visualizeKernel(null, currentSelection, rotatedRGB);
+      
+      uploadStatus.textContent = `✓ Loaded ${targetSize}×${targetSize} RGB kernel from ${file.name}`;
+      uploadStatus.style.color = 'green';
+    } else {
+      // Convert to grayscale kernel (original behavior)
+      const kernel = [];
+      for (let i = 0; i < pixels.length; i += 4) {
+        const r = pixels[i];
+        const g = pixels[i + 1];
+        const b = pixels[i + 2];
+        const gray = (r + g + b) / 3;
+        kernel.push(gray / 255);
+      }
+      
+      const normalizedKernel = normalizeKernel(kernel);
+      filters[customFilterName] = normalizedKernel;
+      
+      const option = document.createElement("option");
+      option.value = customFilterName;
+      option.textContent = customFilterName;
+      select.appendChild(option);
+      
+      select.value = customFilterName;
+      currentSelection = customFilterName;
+      isRGBMode = false;
+      baseKernel = normalizedKernel;
+      const rotatedKernel = rotateKernel(baseKernel, rotationAngle);
+      filterImage(canvas, originalImage, rotatedKernel);
+      visualizeKernel(rotatedKernel, currentSelection);
+      
+      uploadStatus.textContent = `✓ Loaded ${targetSize}×${targetSize} kernel from ${file.name}`;
+      uploadStatus.style.color = 'green';
+    }
+
+    // Reset file input so selecting the same file again triggers 'change'
+    kernelUpload.value = '';
   };
   
   img.onerror = function() {
@@ -619,13 +962,27 @@ currentSelection = "cross20";
 baseKernel = filters[currentSelection];
 select.value = "cross20";
 
-const initialKernel = rotateKernel(baseKernel, rotationAngle);
-filterImage(canvas, originalImage, initialKernel);
-// initializing the kernel visualization
-visualizeKernel(initialKernel, currentSelection);
-
-// Start animation automatically
-isAnimating = true;
-document.getElementById('start-rotation').textContent = 'Stop Rotation';
-animate();
-
+// Wait for the original image to load before applying filter
+if (originalImage.complete) {
+  // Image already loaded
+  const initialKernel = rotateKernel(baseKernel, rotationAngle);
+  filterImage(canvas, originalImage, initialKernel);
+  visualizeKernel(initialKernel, currentSelection);
+  
+  // Start animation automatically
+  isAnimating = true;
+  document.getElementById('start-rotation').textContent = 'Stop Rotation';
+  animate();
+} else {
+  // Wait for image to load
+  originalImage.onload = function() {
+    const initialKernel = rotateKernel(baseKernel, rotationAngle);
+    filterImage(canvas, originalImage, initialKernel);
+    visualizeKernel(initialKernel, currentSelection);
+    
+    // Start animation automatically
+    isAnimating = true;
+    document.getElementById('start-rotation').textContent = 'Stop Rotation';
+    animate();
+  };
+}
