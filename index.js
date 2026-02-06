@@ -60,8 +60,7 @@ const filters = {
     1, 1, 1, 1.,1,
     0, 0, 1, 0., 0.08,
     0, 0, 1, 0.08, 0.08
-  ],
-  Emboss: [-2, -1, 0, -1, 1, 1, 0, 1, 2]
+  ]
 };
 
 // RGB kernels store {r: [...], g: [...], b: [...]}
@@ -170,20 +169,9 @@ function rotateRGBKernel(rgbKernel, angle) {
   };
 }
 
-// Normalize all filters except those that should sum to 0 (edge detection, emboss)
-const normalizedFilters = {};
-const noNormalizeList = ["Edge Detection", "Emboss"];
-
 for (const filterName in filters) {
-  if (noNormalizeList.includes(filterName)) {
-    normalizedFilters[filterName] = filters[filterName];
-  } else {
-    normalizedFilters[filterName] = normalizeKernel(filters[filterName]);
-  }
+  filters[filterName] = normalizeKernel(filters[filterName]);
 }
-
-// Replace filters with normalized versions
-Object.assign(filters, normalizedFilters);
 
 // Function to visualize the kernel as a grayscale or RGB image
 function visualizeKernel(kernel, filterName, rgbKernel = null) {
@@ -363,33 +351,36 @@ function filterImage(canvas, originalImage, kernel) {
 
   const fragmentShaderSource = `
     precision mediump float;
-    
+
     uniform sampler2D u_image;
-    uniform float u_kernel[400];  // max 20x20 kernel
+    uniform sampler2D u_kernelTexture;
     uniform int u_kernelSize;
     uniform vec2 u_imageSize;
-    
+    uniform float u_kernelScale;
+
     varying vec2 v_texCoord;
-    
+
     void main() {
       vec2 onePixel = vec2(1.0) / u_imageSize;
       vec4 colorSum = vec4(0.0);
-      
+
       int halfSize = u_kernelSize / 2;
-      
-      for (int i = 0; i < 20; i++) {
+      float kernelSizeFloat = float(u_kernelSize);
+
+      for (int i = 0; i < 50; i++) {
         if (i >= u_kernelSize) break;
-        for (int j = 0; j < 20; j++) {
+        for (int j = 0; j < 50; j++) {
           if (j >= u_kernelSize) break;
-          
+
           vec2 offset = vec2(float(j - halfSize), float(i - halfSize)) * onePixel;
           vec4 neighbor = texture2D(u_image, v_texCoord + offset);
-          
-          float weight = u_kernel[i * 20 + j];
+
+          vec2 kernelCoord = (vec2(float(j), float(i)) + 0.5) / kernelSizeFloat;
+          float weight = texture2D(u_kernelTexture, kernelCoord).r * u_kernelScale;
           colorSum += neighbor * weight;
         }
       }
-      
+
       gl_FragColor = colorSum;
     }
   `;
@@ -410,21 +401,34 @@ function filterImage(canvas, originalImage, kernel) {
 
   gl.useProgram(program);
 
-  // Pad kernel to 20x20 for uniform array
-  const maxSize = 20;
-  const paddedKernel = new Float32Array(maxSize * maxSize);
-  
+  // Encode kernel into texture (weight in red channel)
+  const maxVal = Math.max(...kernel.map(Math.abs), 1e-6);
+  const kernelTextureData = new Uint8Array(kernelSize * kernelSize * 4);
   for (let i = 0; i < kernelSize; i++) {
     for (let j = 0; j < kernelSize; j++) {
-      paddedKernel[i * maxSize + j] = kernel[i * kernelSize + j];
+      const idx = (i * kernelSize + j) * 4;
+      kernelTextureData[idx + 0] = Math.round((kernel[i * kernelSize + j] / maxVal) * 255);
+      kernelTextureData[idx + 1] = 0;
+      kernelTextureData[idx + 2] = 0;
+      kernelTextureData[idx + 3] = 255;
     }
   }
 
+  const kernelTexture = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, kernelTexture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, kernelSize, kernelSize, 0, gl.RGBA, gl.UNSIGNED_BYTE, kernelTextureData);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
   // Get attribute and uniform locations
   const positionAttributeLocation = gl.getAttribLocation(program, 'a_position');
-  const kernelUniformLocation = gl.getUniformLocation(program, 'u_kernel');
+  const kernelTextureLocation = gl.getUniformLocation(program, 'u_kernelTexture');
   const kernelSizeLocation = gl.getUniformLocation(program, 'u_kernelSize');
   const imageSizeLocation = gl.getUniformLocation(program, 'u_imageSize');
+  const kernelScaleLocation = gl.getUniformLocation(program, 'u_kernelScale');
 
   // Create position buffer (full screen quad)
   const positionBuffer = gl.createBuffer();
@@ -446,9 +450,10 @@ function filterImage(canvas, originalImage, kernel) {
   gl.vertexAttribPointer(positionAttributeLocation, 2, gl.FLOAT, false, 0, 0);
 
   // Set uniforms
-  gl.uniform1fv(kernelUniformLocation, paddedKernel);
+  gl.uniform1i(kernelTextureLocation, 1);
   gl.uniform1i(kernelSizeLocation, kernelSize);
   gl.uniform2f(imageSizeLocation, canvas.width, canvas.height);
+  gl.uniform1f(kernelScaleLocation, maxVal);
 
   // Upload originalImage directly — it's already loaded and CORS-enabled
   const startTime = performance.now();
@@ -526,9 +531,9 @@ function filterImageRGB(canvas, originalImage, rgbKernel) {
       int halfSize = u_kernelSize / 2;
       float kernelSizeFloat = float(u_kernelSize);
       
-      for (int i = 0; i < 20; i++) {
+      for (int i = 0; i < 50; i++) {
         if (i >= u_kernelSize) break;
-        for (int j = 0; j < 20; j++) {
+        for (int j = 0; j < 50; j++) {
           if (j >= u_kernelSize) break;
           
           vec2 offset = vec2(float(j - halfSize), float(i - halfSize)) * onePixel;
@@ -538,9 +543,7 @@ function filterImageRGB(canvas, originalImage, rgbKernel) {
           vec2 kernelCoord = (vec2(float(j), float(i)) + 0.5) / kernelSizeFloat;
           vec3 weightsNormalized = texture2D(u_kernelTexture, kernelCoord).rgb;
           
-          // Decode: texture stores (value / maxAbsValue * 0.5 + 0.5)
-          // So: value = (texValue - 0.5) * 2.0 * maxAbsValue
-          vec3 weights = (weightsNormalized - 0.5) * 2.0 * u_kernelScale;
+          vec3 weights = weightsNormalized * u_kernelScale;
           
           colorSum.r += neighbor.r * weights.r;
           colorSum.g += neighbor.g * weights.g;
@@ -585,10 +588,9 @@ function filterImageRGB(canvas, originalImage, rgbKernel) {
     for (let j = 0; j < kernelSize; j++) {
       const idx = (i * kernelSize + j) * 4;
       const srcIdx = i * kernelSize + j;
-      // Normalize to 0-1 range, then to 0-255
-      kernelTextureData[idx + 0] = Math.floor(((rgbKernel.r[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
-      kernelTextureData[idx + 1] = Math.floor(((rgbKernel.g[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
-      kernelTextureData[idx + 2] = Math.floor(((rgbKernel.b[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
+      kernelTextureData[idx + 0] = Math.round((rgbKernel.r[srcIdx] / maxAbsValue) * 255);
+      kernelTextureData[idx + 1] = Math.round((rgbKernel.g[srcIdx] / maxAbsValue) * 255);
+      kernelTextureData[idx + 2] = Math.round((rgbKernel.b[srcIdx] / maxAbsValue) * 255);
       kernelTextureData[idx + 3] = 255; // Alpha unused
     }
   }
@@ -692,9 +694,9 @@ function animate() {
       for (let j = 0; j < kernelSize; j++) {
         const idx = (i * kernelSize + j) * 4;
         const srcIdx = i * kernelSize + j;
-        kernelTextureData[idx + 0] = Math.floor(((rotatedRGB.r[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
-        kernelTextureData[idx + 1] = Math.floor(((rotatedRGB.g[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
-        kernelTextureData[idx + 2] = Math.floor(((rotatedRGB.b[srcIdx] / maxAbsValue) * 0.5 + 0.5) * 255);
+        kernelTextureData[idx + 0] = Math.round((rotatedRGB.r[srcIdx] / maxAbsValue) * 255);
+        kernelTextureData[idx + 1] = Math.round((rotatedRGB.g[srcIdx] / maxAbsValue) * 255);
+        kernelTextureData[idx + 2] = Math.round((rotatedRGB.b[srcIdx] / maxAbsValue) * 255);
         kernelTextureData[idx + 3] = 255;
       }
     }
@@ -718,20 +720,26 @@ function animate() {
     const rotatedKernel = rotateKernel(baseKernel, rotationAngle);
     const kernelSize = Math.sqrt(rotatedKernel.length);
     
-    const maxSize = 20;
-    const paddedKernel = new Float32Array(maxSize * maxSize);
-    
+    const maxVal = Math.max(...rotatedKernel.map(Math.abs), 1e-6);
+    const kernelTextureData = new Uint8Array(kernelSize * kernelSize * 4);
     for (let i = 0; i < kernelSize; i++) {
       for (let j = 0; j < kernelSize; j++) {
-        paddedKernel[i * maxSize + j] = rotatedKernel[i * kernelSize + j];
+        const idx = (i * kernelSize + j) * 4;
+        kernelTextureData[idx + 0] = Math.round((rotatedKernel[i * kernelSize + j] / maxVal) * 255);
+        kernelTextureData[idx + 1] = 0;
+        kernelTextureData[idx + 2] = 0;
+        kernelTextureData[idx + 3] = 255;
       }
     }
 
     const gl = glContext;
     gl.useProgram(currentProgram);
-    
-    const kernelUniformLocation = gl.getUniformLocation(currentProgram, 'u_kernel');
-    gl.uniform1fv(kernelUniformLocation, paddedKernel);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, kernelSize, kernelSize, 0, gl.RGBA, gl.UNSIGNED_BYTE, kernelTextureData);
+
+    const kernelScaleLocation = gl.getUniformLocation(currentProgram, 'u_kernelScale');
+    gl.uniform1f(kernelScaleLocation, maxVal);
     
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -749,11 +757,11 @@ function animate() {
 document.getElementById('start-rotation').addEventListener('click', function() {
   if (!isAnimating) {
     isAnimating = true;
-    this.textContent = 'Stop Rotation';
+    this.textContent = 'Pause';
     animate();
   } else {
     isAnimating = false;
-    this.textContent = 'Start Rotation';
+    this.textContent = 'Play';
     if (animationFrameId) {
       cancelAnimationFrame(animationFrameId);
     }
@@ -971,7 +979,7 @@ if (originalImage.complete) {
   
   // Start animation automatically
   isAnimating = true;
-  document.getElementById('start-rotation').textContent = 'Stop Rotation';
+  document.getElementById('start-rotation').textContent = 'Pause';
   animate();
 } else {
   // Wait for image to load
@@ -982,7 +990,7 @@ if (originalImage.complete) {
     
     // Start animation automatically
     isAnimating = true;
-    document.getElementById('start-rotation').textContent = 'Stop Rotation';
+    document.getElementById('start-rotation').textContent = 'Pause';
     animate();
   };
 }
